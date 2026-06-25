@@ -363,7 +363,8 @@ function authLookup(userId){
 }
 function currentAccount(){
   if(!session) return null;
-  return session.role==="admin" ? admins.find(a=>a.id===session.id) : players.find(p=>p.id===session.id);
+  const found = session.role==="admin" ? admins.find(a=>a.id===session.id) : players.find(p=>p.id===session.id);
+  return found || { id:session.id, name:session.name, userId:session.userId, active:true };
 }
 function userIdTaken(uid,exceptId){
   const u=uid.toLowerCase();
@@ -371,6 +372,34 @@ function userIdTaken(uid,exceptId){
       || players.some(p=>p.userId && p.userId.toLowerCase()===u && p.id!==exceptId);
 }
 const DEMO = { admin:["admin@pgpi.test","admin123"], player:["rangga@pgpi.test","password123"] };
+
+/* ===================== KONEKSI BACKEND API ===================== */
+// Jika domain API berbeda, ganti baris ini dengan URL backend, mis: "https://api.domainmu.com"
+const API_BASE = location.origin.replace("//admin.", "//api.");
+let TOKEN = localStorage.getItem("pgpi_token") || null;
+async function api(path, opts){
+  opts = opts || {};
+  const headers = Object.assign({ "Content-Type":"application/json" }, opts.headers||{});
+  if(TOKEN) headers.Authorization = "Bearer " + TOKEN;
+  const res = await fetch(API_BASE + path, { method: opts.method||"GET", headers, body: opts.body? JSON.stringify(opts.body): undefined });
+  let data=null; try{ data=await res.json(); }catch(_){}
+  if(!res.ok) throw new Error((data && data.error) || ("HTTP " + res.status));
+  return data;
+}
+const normPlayer = p => ({ id:p.id, name:p.name, unit:p.unit, assignment:p.assignment, userId:p.user_id, active:p.active, password:"" });
+const normCourse = c => ({ id:c.id, name:c.name, city:c.city, holes:c.holes, lat:Number(c.lat), lng:Number(c.lng) });
+const normAdmin  = a => ({ id:a.id, userId:a.user_id, name:a.name, active:a.active, password:"" });
+const normRound  = r => ({ id:r.id, playerId:r.player_id, playerName:r.player_name, course:r.course_name,
+  playDate:(r.play_date||"").slice(0,10), submittedAt:((r.submitted_at||"").replace("T"," ")+"                   ").slice(0,19),
+  totalScore:r.total_score, totalPar:r.total_par, scoreVector:r.score_vector||[], parVector:r.par_vector||[],
+  status:r.status, adminNote:r.admin_note||"", distanceKm: r.distance_km!=null? Number(r.distance_km):0,
+  flags:r.flags||[], lowHoles:[], photoUrl:r.photo_url||null });
+async function loadAll(){
+  const [st, pl, co, ro] = await Promise.all([ api("/api/settings"), api("/api/players"), api("/api/courses"), api("/api/rounds") ]);
+  SEASON.name = st.season_name; SEASON.bestX = st.best_x; SEASON.geofenceKm = Number(st.geofence_km);
+  players = pl.map(normPlayer); courses = co.map(normCourse); rounds = ro.map(normRound);
+  try { admins = (await api("/api/admins")).map(normAdmin); } catch(_) { admins = []; }
+}
 
 
 /* ===================== ranking (Best-X rata-rata +/− par) ===================== */
@@ -542,9 +571,8 @@ function vPlayers(){
           <td><div class="row-name">${esc(p.name)}</div><div class="row-sub">${esc(p.unit)}</div></td>
           <td>${moved?`<span class="assign">↳ ${esc(p.assignment)}</span>`:`<span style="color:var(--inkSoft)">${esc(p.assignment)}</span>`}</td>
           <td><div class="mono" style="font-size:12.5px">${esc(p.userId)}</div>${p.active?`<span class="pill APPROVED" style="margin-top:3px">AKTIF</span>`:`<span class="pill REJECTED" style="margin-top:3px">NONAKTIF</span>`}</td>
-          <td><span class="mono" style="letter-spacing:.5px">${shown?esc(p.password):"•".repeat(Math.max(6,p.password.length))}</span>
-              <button class="icon-btn" data-reveal="${p.id}" title="${shown?'Sembunyikan':'Tampilkan'}">${shown?"🙈":"👁"}</button>
-              <button class="icon-btn" data-reset-pass="${p.id}" title="Reset password">↻</button></td>
+          <td><span class="mono" style="letter-spacing:.5px;color:var(--inkSoft)">••••••</span>
+              <button class="icon-btn" data-reset-pass="${p.id}" title="Reset password (buat baru)">↻</button></td>
           <td class="num" style="font-size:12.5px;color:var(--inkSoft)">${rk?rk.count:0} ronde · ${rk&&rk.avgOU!=null?fmtOU(rk.avgOU):"—"}</td>
           <td style="text-align:right;white-space:nowrap">
             <button class="btn sm" data-edit-player="${p.id}">Edit</button>
@@ -622,9 +650,8 @@ function vSettings(){
       <tbody>${admins.map(a=>{const shown=revealed.has(a.id);
         return `<tr style="${a.active?"":"opacity:.55"}">
           <td><div class="row-name mono" style="font-size:12.5px">${esc(a.userId)}</div><div class="row-sub">${esc(a.name)}</div></td>
-          <td><span class="mono" style="letter-spacing:.5px">${shown?esc(a.password):"•".repeat(Math.max(6,a.password.length))}</span>
-              <button class="icon-btn" data-reveal="${a.id}" title="${shown?'Sembunyikan':'Tampilkan'}">${shown?"🙈":"👁"}</button>
-              <button class="icon-btn" data-reset-pass="${a.id}" title="Reset password">↻</button></td>
+          <td><span class="mono" style="letter-spacing:.5px;color:var(--inkSoft)">••••••</span>
+              <button class="icon-btn" data-reset-pass="${a.id}" title="Reset password (buat baru)">↻</button></td>
           <td>${a.active?`<span class="pill APPROVED">AKTIF</span>`:`<span class="pill REJECTED">NONAKTIF</span>`}</td>
           <td style="text-align:right;white-space:nowrap">
             <button class="btn sm" data-edit-admin="${a.id}">Edit</button>
@@ -653,35 +680,32 @@ function mount(){
   else renderLogin();
 }
 function renderLogin(){
-  const [du,dp]=DEMO[loginRole];
   document.getElementById("loginScreen").innerHTML = `
     <div class="login-card">
       <div class="login-logo"><img src="${LOGO}" alt="GOLF Pupuk Indonesia" /></div>
       <div class="login-tagline">Konsol Panitia</div>
-      <div class="seg" style="width:100%;margin-bottom:16px">
-        <button class="${loginRole==="admin"?"on":""}" data-loginrole="admin" style="flex:1">🔑 Admin / Panitia</button>
-        <button class="${loginRole==="player"?"on":""}" data-loginrole="player" style="flex:1">⛳ Pemain</button>
-      </div>
-      <div class="field"><label style="color:var(--goldSoft)">User ID</label><input id="login-user" value="${du}" autocomplete="username" /></div>
-      <div class="field"><label style="color:var(--goldSoft)">Password</label><input id="login-pass" type="password" value="${dp}" autocomplete="current-password" /></div>
+      <div class="field"><label style="color:var(--goldSoft)">User ID</label><input id="login-user" placeholder="email admin" autocomplete="username" /></div>
+      <div class="field"><label style="color:var(--goldSoft)">Password</label><input id="login-pass" type="password" placeholder="password" autocomplete="current-password" /></div>
       <div id="login-err" class="login-err"></div>
-      <button class="btn gold" data-login style="width:100%;justify-content:center;padding:13px;font-size:15px;margin-top:6px">Masuk sebagai ${loginRole==="admin"?"Admin":"Pemain"}</button>
-      <div class="login-demo">Demo ${loginRole==="admin"?"admin":"pemain"}: <span class="mono">${du}</span> · <span class="mono">${dp}</span></div>
+      <button class="btn gold" data-login style="width:100%;justify-content:center;padding:13px;font-size:15px;margin-top:6px">Masuk</button>
     </div>
-    <div class="login-foot">Pilih peran di atas untuk melihat alur login yang berbeda. Akun pemain dikelola di menu <b>Pemain</b>; akun panitia di <b>Pengaturan</b>.</div>`;
+    <div class="login-foot">Khusus panitia. Pemain menggunakan aplikasi di domain utama.</div>`;
 }
-function doLogin(){
+async function doLogin(){
   const u=val("login-user"), p=val("login-pass");
-  const err=document.getElementById("login-err");
-  const found=authLookup(u);
-  const rec=found&&found.rec;
-  if(!found || rec.password!==p){ err.textContent="User ID atau password salah."; err.style.display="block"; return; }
-  if(!rec.active){ err.textContent="Akun nonaktif. Hubungi panitia."; err.style.display="block"; return; }
-  session={ role:found.role, id:rec.id, name:rec.name, userId:rec.userId };
-  view="dashboard"; revealed.clear(); mount();
-  toast(`Masuk sebagai ${found.role==="admin"?"admin":"pemain"} · ${esc(rec.name)}`);
+  const err=document.getElementById("login-err"); err.style.display="none";
+  const btn=document.querySelector("[data-login]"); if(btn){ btn.disabled=true; btn.textContent="Memproses..."; }
+  try{
+    const r=await api("/api/auth/login",{ method:"POST", body:{ userId:u, password:p } });
+    if(r.role!=="admin"){ err.textContent="Akun ini untuk pemain. Buka aplikasi pemain di domain utama."; err.style.display="block"; return; }
+    TOKEN=r.token; localStorage.setItem("pgpi_token", TOKEN);
+    session={ role:"admin", id:r.profile.id, name:r.profile.name, userId:r.profile.userId };
+    await loadAll(); view="dashboard"; mount();
+    toast(`Masuk sebagai admin · ${esc(r.profile.name)}`);
+  }catch(e){ err.textContent=e.message||"Gagal login"; err.style.display="block"; }
+  finally{ if(btn){ btn.disabled=false; btn.textContent="Masuk"; } }
 }
-function logout(){ session=null; loginRole="admin"; mount(); }
+function logout(){ session=null; TOKEN=null; localStorage.removeItem("pgpi_token"); loginRole="admin"; mount(); }
 
 function renderPlayer(){
   const p=currentAccount();
@@ -762,7 +786,7 @@ function renderDrawer(){
     </div>
     <div class="drawer-body">
       ${flags}
-      <div class="photo-ph">📷 foto scorecard (placeholder)</div>
+      ${r.photoUrl?`<img class="photo-ph" style="object-fit:cover;width:100%" src="${API_BASE+r.photoUrl}" alt="scorecard" />`:`<div class="photo-ph">📷 belum ada foto</div>`}
       ${scGrid("OUT · Hole 1–9",0)}
       ${scGrid("IN · Hole 10–18",9)}
       <div class="total-bar">
@@ -782,20 +806,18 @@ function renderDrawer(){
       </div>
     </div>`;
 }
-function commitDrawer(decision){
-  const r=rounds.find(x=>x.id===drawer.roundId);
-  drawer.note=document.getElementById("dw-note").value;
+async function commitDrawer(decision){
+  const note=document.getElementById("dw-note").value;
   let status=document.getElementById("dw-status").value;
   if(decision==="APPROVED") status="APPROVED";
   if(decision==="REJECTED") status="REJECTED";
-  r.scoreVector=drawer.score.slice(); r.parVector=drawer.par.slice();
-  r.totalScore=sum(drawer.score); r.totalPar=sum(drawer.par);
-  r.adminNote=drawer.note; r.status=status;
-  closeDrawer(); render();
-  const msg = decision==="APPROVED"?["✓ Ronde disetujui & masuk klasemen","ok"]
-            : decision==="REJECTED"?["✕ Ronde ditolak","err"]
-            : ["💾 Perubahan disimpan","ok"];
-  toast(msg[0],msg[1]);
+  try{
+    await api("/api/rounds/"+drawer.roundId,{method:"PUT",body:{ parVector:drawer.par.slice(), scoreVector:drawer.score.slice(), adminNote:note, status }});
+    await loadAll(); closeDrawer(); render();
+    const msg = decision==="APPROVED"?["✓ Ronde disetujui & masuk klasemen","ok"]
+              : decision==="REJECTED"?["✕ Ronde ditolak","err"] : ["💾 Perubahan disimpan","ok"];
+    toast(msg[0],msg[1]);
+  }catch(e){ toast(e.message,"err"); }
 }
 
 /* ===================== modal (CRUD pemain / lapangan) ===================== */
@@ -849,7 +871,7 @@ function toast(msg,kind){
 /* ===================== event delegation ===================== */
 function uid(prefix,list){ let n=list.length+1; let id; do{ id=prefix+n++; }while(list.some(x=>x.id===id)); return id; }
 
-document.addEventListener("click",e=>{
+document.addEventListener("click",async e=>{
   const t=e.target.closest("[data-view],[data-review],[data-filter],[data-add-player],[data-edit-player],[data-del-player],[data-add-course],[data-edit-course],[data-del-course],[data-close-modal],[data-save-player],[data-save-course],[data-confirm],[data-par],[data-sc],[data-decide],[data-close-drawer],[data-save-settings]");
   if(!t) return;
 
@@ -866,12 +888,14 @@ document.addEventListener("click",e=>{
     const userId=val("pf-user").toLowerCase(), pass=val("pf-pass"); const active=document.getElementById("pf-active").checked;
     const id=t.dataset.savePlayer;
     if(!name||!unit){ toast("Nama & unit wajib diisi","warn"); return; }
-    if(!userId||!pass){ toast("User ID & password wajib diisi","warn"); return; }
-    if(pass.length<6){ toast("Password minimal 6 karakter","warn"); return; }
-    if(userIdTaken(userId,id)){ toast("User ID sudah dipakai akun lain","warn"); return; }
-    if(id){ const p=players.find(x=>x.id===id); Object.assign(p,{name,unit,assignment:assign,userId,password:pass,active}); toast("Pemain & akun diperbarui"); }
-    else { players.push({id:uid("p",players),name,unit,assignment:assign,userId,password:pass,active}); toast("Pemain & akun ditambahkan"); }
-    closeModal(); render(); return;
+    if(!userId||(!id&&!pass)){ toast("User ID & password wajib diisi","warn"); return; }
+    if(pass&&pass.length<6){ toast("Password minimal 6 karakter","warn"); return; }
+    try{
+      const body={name,unit,assignment:assign,userId,active}; if(pass) body.password=pass;
+      if(id) await api("/api/players/"+id,{method:"PUT",body}); else await api("/api/players",{method:"POST",body});
+      await loadAll(); closeModal(); render(); toast(id?"Pemain & akun diperbarui":"Pemain & akun ditambahkan");
+    }catch(e){ toast(e.message,"err"); }
+    return;
   }
 
   // courses
@@ -882,19 +906,25 @@ document.addEventListener("click",e=>{
     const name=val("cf-name"),city=val("cf-city"); const holes=+val("cf-holes")||18,lat=+val("cf-lat"),lng=+val("cf-lng");
     if(!name||!city){ toast("Nama & kota wajib diisi","warn"); return; }
     const id=t.dataset.saveCourse;
-    if(id){ const c=courses.find(x=>x.id===id); const old=c.name; Object.assign(c,{name,city,holes,lat,lng}); rounds.forEach(r=>{if(r.course===old)r.course=name;}); toast("Lapangan diperbarui"); }
-    else { courses.push({id:uid("c",courses),name,city,holes,lat,lng}); toast("Lapangan ditambahkan"); }
-    closeModal(); render(); return;
+    try{
+      const body={name,city,holes,lat,lng};
+      if(id) await api("/api/courses/"+id,{method:"PUT",body}); else await api("/api/courses",{method:"POST",body});
+      await loadAll(); closeModal(); render(); toast(id?"Lapangan diperbarui":"Lapangan ditambahkan");
+    }catch(e){ toast(e.message,"err"); }
+    return;
   }
 
   // confirm delete
   if(t.dataset.confirm!==undefined){
-    const arg=t.dataset.arg;
-    if(t.dataset.confirm==="delPlayer"){ players=players.filter(p=>p.id!==arg); rounds=rounds.filter(r=>r.playerId!==arg); revealed.delete(arg); toast("Pemain & akunnya dihapus","err"); }
-    if(t.dataset.confirm==="delCourse"){ courses=courses.filter(c=>c.id!==arg); toast("Lapangan dihapus","err"); }
-    if(t.dataset.confirm==="delRound"){ rounds=rounds.filter(r=>r.id!==arg); toast("Ronde dihapus","err"); }
-    if(t.dataset.confirm==="delAdmin"){ admins=admins.filter(a=>a.id!==arg); revealed.delete(arg); toast("Akun admin dihapus","err"); }
-    closeModal(); render(); return;
+    const arg=t.dataset.arg, kind=t.dataset.confirm;
+    try{
+      if(kind==="delPlayer"){ await api("/api/players/"+arg,{method:"DELETE"}); toast("Pemain & akunnya dihapus","err"); }
+      if(kind==="delCourse"){ await api("/api/courses/"+arg,{method:"DELETE"}); toast("Lapangan dihapus","err"); }
+      if(kind==="delRound"){ await api("/api/rounds/"+arg,{method:"DELETE"}); toast("Ronde dihapus","err"); }
+      if(kind==="delAdmin"){ await api("/api/admins/"+arg,{method:"DELETE"}); toast("Akun admin dihapus","err"); }
+      await loadAll(); closeModal(); render();
+    }catch(e){ closeModal(); toast(e.message,"err"); }
+    return;
   }
 
   if("closeModal" in t.dataset){ closeModal(); return; }
@@ -906,8 +936,10 @@ document.addEventListener("click",e=>{
   if("closeDrawer" in t.dataset){ closeDrawer(); return; }
 
   if("saveSettings" in t.dataset){
-    SEASON.name=val("set-name")||SEASON.name; SEASON.bestX=Math.max(1,+val("set-bestx")||SEASON.bestX); SEASON.geofenceKm=Math.max(1,+val("set-geo")||SEASON.geofenceKm);
-    render(); toast("Pengaturan disimpan");
+    try{
+      await api("/api/settings",{method:"PUT",body:{ season_name:val("set-name")||SEASON.name, best_x:Math.max(1,+val("set-bestx")||SEASON.bestX), geofence_km:Math.max(1,+val("set-geo")||SEASON.geofenceKm) }});
+      await loadAll(); render(); toast("Pengaturan disimpan");
+    }catch(e){ toast(e.message,"err"); }
     return;
   }
 });
@@ -922,7 +954,7 @@ document.addEventListener("click",e=>{
 // ---- auth + akun (pemain via menu Pemain, admin via Pengaturan) ----
 function genPass(){ return "pgpi"+Math.floor(1000+Math.random()*9000); }
 function findAcct(id){ return players.find(p=>p.id===id) || admins.find(a=>a.id===id); }
-document.addEventListener("click",e=>{
+document.addEventListener("click",async e=>{
   const t=e.target.closest("[data-login],[data-loginrole],[data-logout],[data-reveal],[data-reset-pass],[data-add-admin],[data-edit-admin],[data-del-admin],[data-save-admin]");
   if(!t) return;
 
@@ -931,9 +963,17 @@ document.addEventListener("click",e=>{
   if(t.hasAttribute("data-logout")){ logout(); return; }
 
   // tampilkan / sembunyikan password (pemain atau admin)
-  if(t.dataset.reveal){ const id=t.dataset.reveal; revealed.has(id)?revealed.delete(id):revealed.add(id); render(); return; }
+  if(t.dataset.reveal){ toast("Password disimpan ter-hash & tidak bisa ditampilkan. Gunakan tombol Reset.","warn"); return; }
   // reset password (pemain atau admin)
-  if(t.dataset.resetPass){ const a=findAcct(t.dataset.resetPass); if(!a) return; a.password=genPass(); revealed.add(a.id); render(); toast(`Password ${esc(a.userId)} direset ke ${a.password}`,"warn"); return; }
+  if(t.dataset.resetPass){
+    const a=findAcct(t.dataset.resetPass); if(!a) return; const np=genPass();
+    try{
+      if(players.some(p=>p.id===a.id)) await api("/api/players/"+a.id,{method:"PUT",body:{name:a.name,unit:a.unit,assignment:a.assignment,userId:a.userId,active:a.active,password:np}});
+      else await api("/api/admins/"+a.id,{method:"PUT",body:{name:a.name,userId:a.userId,active:a.active,password:np}});
+      toast(`Password ${esc(a.userId)} direset ke: ${np}`,"warn");
+    }catch(e){ toast(e.message,"err"); }
+    return;
+  }
 
   // akun panitia/admin
   if(t.hasAttribute("data-add-admin")){ openModal(adminForm(null)); return; }
@@ -948,12 +988,14 @@ document.addEventListener("click",e=>{
     const id=t.dataset.saveAdmin;
     const name=val("af-name")||"Admin", userId=val("af-user").toLowerCase(), pass=val("af-pass");
     const active=document.getElementById("af-active").checked;
-    if(!userId||!pass){ toast("User ID & password wajib diisi","warn"); return; }
-    if(pass.length<6){ toast("Password minimal 6 karakter","warn"); return; }
-    if(userIdTaken(userId,id)){ toast("User ID sudah dipakai akun lain","warn"); return; }
-    if(id){ const a=admins.find(x=>x.id===id); Object.assign(a,{name,userId,password:pass,active}); toast("Akun admin diperbarui"); }
-    else { admins.push({id:"adm"+Date.now(),name,userId,password:pass,active}); toast("Akun admin dibuat"); }
-    closeModal(); render(); return;
+    if(!userId||(!id&&!pass)){ toast("User ID & password wajib diisi","warn"); return; }
+    if(pass&&pass.length<6){ toast("Password minimal 6 karakter","warn"); return; }
+    try{
+      const body={name,userId,active}; if(pass) body.password=pass;
+      if(id) await api("/api/admins/"+id,{method:"PUT",body}); else await api("/api/admins",{method:"POST",body});
+      await loadAll(); closeModal(); render(); toast(id?"Akun admin diperbarui":"Akun admin dibuat");
+    }catch(e){ toast(e.message,"err"); }
+    return;
   }
 });
 // enter untuk login
@@ -966,7 +1008,16 @@ document.addEventListener("keydown",e=>{ if(e.key==="Escape"){ closeModal(); clo
 function val(id){ const el=document.getElementById(id); return el?el.value.trim():""; }
 
 (function(){var l=document.createElement('link');l.rel='icon';l.href=LOGO;document.head.appendChild(l);})();
-mount();
+(async function init(){
+  if(TOKEN){
+    try{
+      const me=await api("/api/auth/me");
+      if(me.role==="admin"){ session={ role:"admin", id:me.sub, name:me.name, userId:me.userId }; await loadAll(); }
+      else { TOKEN=null; localStorage.removeItem("pgpi_token"); }
+    }catch(_){ TOKEN=null; localStorage.removeItem("pgpi_token"); }
+  }
+  mount();
+})();
 </script>
 </body>
 </html>
